@@ -58,7 +58,7 @@ $('load').addEventListener('click', async () => {
   $('load').disabled = true;
   status('Connecting to the AI voice engine…');
   try {
-    const { KokoroTTS } = await import('https://esm.sh/kokoro-js');
+    const { KokoroTTS } = await import('kokoro-js');
     status('Downloading the voice model. Keep this tab open; the first download can take a while…');
     engine = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', {
       dtype: 'q8',
