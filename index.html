@@ -47,103 +47,145 @@ main{max-width:760px;margin:0 auto}.brand{font-size:14px;letter-spacing:.22em;te
 </main>
 <script type="module">
 const $ = id => document.getElementById(id);
-let engine = null;
-let latestAudio = null;
+
+let worker;
 let latestUrl = null;
-const status = message => $('status').textContent = message;
+let busyAction = null;
 
-$('speed').addEventListener('input', () => $('speedValue').textContent = Number($('speed').value).toFixed(2) + '×');
+const status = message => {
+  $('status').textContent = message;
+};
 
-$('load').addEventListener('click', async () => {
-  $('load').disabled = true;
-  status('Connecting to the AI voice engine…');
-  try {
-    const { KokoroTTS } = await import('kokoro-js');
-    status('Downloading the voice model. Keep this tab open; the first download can take a while…');
-    engine = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', {
-      dtype: 'q8',
-      device: 'wasm',
-      progress_callback: progress => {
-        if (progress && typeof progress.progress === 'number') {
-          status('Loading voice model… ' + Math.round(progress.progress) + '%');
-        } else if (progress && progress.file) {
-          status('Loading voice model… ' + progress.file);
-        }
+function createWorker() {
+  if (worker) return worker;
+
+  worker = new Worker(
+    new URL('./tts.worker.js', import.meta.url),
+    { type: 'module' }
+  );
+
+  worker.onmessage = event => {
+    const data = event.data;
+
+    if (data.type === 'status') {
+      status(data.message);
+    }
+
+    if (data.type === 'progress') {
+      const p = data.progress;
+      if (p && typeof p.progress === 'number') {
+        status('Loading voice model… ' + Math.round(p.progress) + '%');
+      } else if (p && p.file) {
+        status('Loading voice model… ' + p.file);
       }
-    });
-    $('speak').disabled = false;
-    status('Voice engine ready. Choose a voice and generate your speech!');
-  } catch (error) {
-    console.error(error);
-    const detail = error && error.message ? error.message : String(error);
-    status('Could not load the AI engine: ' + detail + ' — try Chrome, a stable connection, and enough free storage.');
+      }     if (data.type === 'ready') {
+      status('Voice engine ready. Choose a voice and generate your speech!');
+      $('load').disabled = true;
+      $('speak').disabled = false;
+      busyAction = null;
+    }
+
+    if (data.type === 'audio') {
+      const wavBlob = encodeWav(data.samples, data.sampleRate);
+      latestUrl = URL.createObjectURL(wavBlob);
+
+      $('player').src = latestUrl;
+      $('player').hidden = false;
+      $('download').disabled = false;
+
+      status('Your speech is ready!');
+      $('speak').disabled = false;
+      busyAction = null;
+    }
+
+    if (data.type === 'error') {
+      status('Error: ' + data.message);
+      $('load').disabled = false;
+      $('speak').disabled = false;
+      busyAction = null;
+    }
+  };
+
+  worker.onerror = event => {
+    status('Worker error: ' + event.message);
     $('load').disabled = false;
+    $('speak').disabled = false;
+    busyAction = null;
+  };
+
+  return worker;
+      } function encodeWav(samples, sampleRate) {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+
+  function writeString(offset, string) {
+    for (let i = 0; i < string.length; i++) {
+      view.setUint8(offset + i, string.charCodeAt(i));
+    }
   }
+
+  writeString(0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  writeString(8, 'WAVE');
+  writeString(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeString(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(44 + i * 2, s < 0 ? s * 32768 : s * 32767, true);
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
+    }$('load').addEventListener('click', () => {
+  const w = createWorker();
+
+  $('load').disabled = true;
+  status('Starting voice engine…');
+
+  w.postMessage({ type: 'load' });
 });
 
-$('speak').addEventListener('click', async () => {
-  if (!engine) return;
+$('speak').addEventListener('click', () => {
   const text = $('script').value.trim();
-  if (!text) { status('Add some text first.'); return; }
-  $('speak').disabled = true;
-  $('download').disabled = true;
-  status('Creating your speech…');
-  try {
-    latestAudio = await engine.generate(text, {
-      voice: $('voice').value,
-      speed: Number($('speed').value)
-    });
-    if (latestUrl) URL.revokeObjectURL(latestUrl);
-    // Kokoro.js audio.save() provides a WAV download. Use its audio buffer for playback where available.
-    if (latestAudio && typeof latestAudio.toBlob === 'function') {
-      latestUrl = URL.createObjectURL(latestAudio.toBlob());
-      $('player').src = latestUrl;
-      $('player').hidden = false;
-    } else if (latestAudio && latestAudio.audio && latestAudio.sampling_rate) {
-      const samples = latestAudio.audio;
-      const wav = encodeWav(samples, latestAudio.sampling_rate);
-      latestUrl = URL.createObjectURL(wav);
-      $('player').src = latestUrl;
-      $('player').hidden = false;
-    }
-    $('download').disabled = false;
-    status('Speech generated. Press play to listen, or save it as a WAV file.');
-  } catch (error) {
-    console.error(error);
-    status('Speech generation failed: ' + (error && error.message ? error.message : String(error)));
-  } finally {
-    $('speak').disabled = false;
+
+  if (!text) {
+    status('Please enter some text first.');
+    return;
   }
+
+  const w = createWorker();
+
+  $('speak').disabled = true;
+  status('Creating your speech…');
+
+  w.postMessage({
+    type: 'generate',
+    text,
+    voice: $('voice').value,
+    speed: Number($('speed').value)
+  });
 });
 
 $('download').addEventListener('click', () => {
-  if (!latestAudio) return;
-  try {
-    if (typeof latestAudio.save === 'function') {
-      latestAudio.save('voxe-speech.wav');
-    } else if (latestUrl) {
-      const a = document.createElement('a');
-      a.href = latestUrl; a.download = 'voxe-speech.wav'; a.click();
-    } else {
-      status('This audio object cannot be exported by the current browser build.');
-    }
-  } catch (error) {
-    status('Could not save audio: ' + (error && error.message ? error.message : String(error)));
-  }
+  if (!latestUrl) return;
+
+  const a = document.createElement('a');
+  a.href = latestUrl;
+  a.download = 'voxe-speech.wav';
+  a.click();
 });
 
-function encodeWav(samples, sampleRate) {
-  const data = samples instanceof Float32Array ? samples : new Float32Array(samples);
-  const buffer = new ArrayBuffer(44 + data.length * 2);
-  const view = new DataView(buffer);
-  const write = (offset, value) => { for (let i=0;i<value.length;i++) view.setUint8(offset+i,value.charCodeAt(i)); };
-  write(0,'RIFF'); view.setUint32(4,36+data.length*2,true); write(8,'WAVE'); write(12,'fmt ');
-  view.setUint32(16,16,true); view.setUint16(20,1,true); view.setUint16(22,1,true);
-  view.setUint32(24,sampleRate,true); view.setUint32(28,sampleRate*2,true);
-  view.setUint16(32,2,true); view.setUint16(34,16,true); write(36,'data'); view.setUint32(40,data.length*2,true);
-  for(let i=0;i<data.length;i++){const s=Math.max(-1,Math.min(1,data[i]));view.setInt16(44+i*2,s<0?s*32768:s*32767,true);}
-  return new Blob([buffer],{type:'audio/wav'});
-}
+$('speak').disabled = true;
+$('download').disabled = true;
+</script>
 </script>
 </body>
 </html>
