@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#17131f">
+<title>Voxé — Your words, your voice</title>
+<style>
+:root{color-scheme:dark;--bg:#17131f;--panel:#241e2d;--muted:#b9afc4;--ink:#fff9ff;--accent:#d7a7e8;--line:#44364e}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(circle at 80% 0,#49304e 0,transparent 36%),var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;padding:24px}
+main{max-width:760px;margin:0 auto}.brand{font-size:14px;letter-spacing:.22em;text-transform:uppercase;color:var(--accent);font-weight:700}.hero{margin:34px 0 24px}.hero h1{font-size:clamp(38px,9vw,64px);line-height:1.02;margin:8px 0}.hero p,.hint{color:var(--muted)}.panel{background:#241e2deF;border:1px solid var(--line);border-radius:22px;padding:20px;margin:16px 0;box-shadow:0 18px 50px #0003}label{display:block;font-size:13px;color:var(--muted);margin:14px 0 7px}textarea,select,input{width:100%;border:1px solid var(--line);border-radius:12px;background:#17131f;color:var(--ink);padding:13px;font:inherit}textarea{min-height:150px;resize:vertical}select{min-height:46px}button{border:0;border-radius:13px;padding:13px 17px;font:inherit;font-weight:700;background:var(--accent);color:#211527;cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}.buttons{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}.secondary{background:#3b3044;color:var(--ink)}.status{padding:12px 14px;border-radius:12px;background:#17131f;color:var(--muted);margin-top:14px;min-height:46px}.small{font-size:12px;color:var(--muted)}.range-row{display:flex;align-items:center;gap:12px}.range-row input{padding:0}.range-row span{min-width:42px;text-align:right;color:var(--muted)}audio{width:100%;margin-top:14px}a{color:var(--accent)}.foot{font-size:12px;color:var(--muted);text-align:center;margin:28px 0}
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">VOXÉ / STUDIO</div>
+  <section class="hero">
+    <h1>Your words.<br>Your voice.</h1>
+    <p>A little voice studio for turning text into speech.</p>
+  </section>
+  <section class="panel">
+    <label for="script">YOUR TEXT</label>
+    <textarea id="script">Welcome to Voxé. Your words, your voice, your world.</textarea>
+    <label for="voice">AI VOICE</label>
+    <select id="voice">
+      <option value="af_heart">Heart — American female</option>
+      <option value="af_bella">Bella — American female</option>
+      <option value="af_nicole">Nicole — American female</option>
+      <option value="af_sarah">Sarah — American female</option>
+      <option value="af_sky">Sky — American female</option>
+      <option value="bf_emma">Emma — British female</option>
+      <option value="bf_isabella">Isabella — British female</option>
+      <option value="bf_alice">Alice — British female</option>
+    </select>
+    <label for="speed">SPEECH SPEED</label>
+    <div class="range-row"><input id="speed" type="range" min="0.75" max="1.25" step="0.05" value="1"><span id="speedValue">1.00×</span></div>
+    <div class="buttons">
+      <button id="load">Load AI voice engine</button>
+      <button id="speak" disabled>Generate speech</button>
+      <button id="download" class="secondary" disabled>Save WAV</button>
+    </div>
+    <div class="status" id="status" role="status">Ready when you are. Load the AI voice engine first.</div>
+    <audio id="player" controls hidden></audio>
+    <p class="small">First load requires an internet connection and a sizeable model download. After it is cached, availability depends on your browser's storage.</p>
+  </section>
+  <p class="foot">VOXÉ · Made for your words</p>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+let engine = null;
+let latestAudio = null;
+let latestUrl = null;
+const status = message => $('status').textContent = message;
+
+$('speed').addEventListener('input', () => $('speedValue').textContent = Number($('speed').value).toFixed(2) + '×');
+
+$('load').addEventListener('click', async () => {
+  $('load').disabled = true;
+  status('Connecting to the AI voice engine…');
+  try {
+    const { KokoroTTS } = await import('https://esm.sh/kokoro-js');
+    status('Downloading the voice model. Keep this tab open; the first download can take a while…');
+    engine = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', {
+      dtype: 'q8',
+      device: 'wasm',
+      progress_callback: progress => {
+        if (progress && typeof progress.progress === 'number') {
+          status('Loading voice model… ' + Math.round(progress.progress) + '%');
+        } else if (progress && progress.file) {
+          status('Loading voice model… ' + progress.file);
+        }
+      }
+    });
+    $('speak').disabled = false;
+    status('Voice engine ready. Choose a voice and generate your speech!');
+  } catch (error) {
+    console.error(error);
+    const detail = error && error.message ? error.message : String(error);
+    status('Could not load the AI engine: ' + detail + ' — try Chrome, a stable connection, and enough free storage.');
+    $('load').disabled = false;
+  }
+});
+
+$('speak').addEventListener('click', async () => {
+  if (!engine) return;
+  const text = $('script').value.trim();
+  if (!text) { status('Add some text first.'); return; }
+  $('speak').disabled = true;
+  $('download').disabled = true;
+  status('Creating your speech…');
+  try {
+    latestAudio = await engine.generate(text, {
+      voice: $('voice').value,
+      speed: Number($('speed').value)
+    });
+    if (latestUrl) URL.revokeObjectURL(latestUrl);
+    // Kokoro.js audio.save() provides a WAV download. Use its audio buffer for playback where available.
+    if (latestAudio && typeof latestAudio.toBlob === 'function') {
+      latestUrl = URL.createObjectURL(latestAudio.toBlob());
+      $('player').src = latestUrl;
+      $('player').hidden = false;
+    } else if (latestAudio && latestAudio.audio && latestAudio.sampling_rate) {
+      const samples = latestAudio.audio;
+      const wav = encodeWav(samples, latestAudio.sampling_rate);
+      latestUrl = URL.createObjectURL(wav);
+      $('player').src = latestUrl;
+      $('player').hidden = false;
+    }
+    $('download').disabled = false;
+    status('Speech generated. Press play to listen, or save it as a WAV file.');
+  } catch (error) {
+    console.error(error);
+    status('Speech generation failed: ' + (error && error.message ? error.message : String(error)));
+  } finally {
+    $('speak').disabled = false;
+  }
+});
+
+$('download').addEventListener('click', () => {
+  if (!latestAudio) return;
+  try {
+    if (typeof latestAudio.save === 'function') {
+      latestAudio.save('voxe-speech.wav');
+    } else if (latestUrl) {
+      const a = document.createElement('a');
+      a.href = latestUrl; a.download = 'voxe-speech.wav'; a.click();
+    } else {
+      status('This audio object cannot be exported by the current browser build.');
+    }
+  } catch (error) {
+    status('Could not save audio: ' + (error && error.message ? error.message : String(error)));
+  }
+});
+
+function encodeWav(samples, sampleRate) {
+  const data = samples instanceof Float32Array ? samples : new Float32Array(samples);
+  const buffer = new ArrayBuffer(44 + data.length * 2);
+  const view = new DataView(buffer);
+  const write = (offset, value) => { for (let i=0;i<value.length;i++) view.setUint8(offset+i,value.charCodeAt(i)); };
+  write(0,'RIFF'); view.setUint32(4,36+data.length*2,true); write(8,'WAVE'); write(12,'fmt ');
+  view.setUint32(16,16,true); view.setUint16(20,1,true); view.setUint16(22,1,true);
+  view.setUint32(24,sampleRate,true); view.setUint32(28,sampleRate*2,true);
+  view.setUint16(32,2,true); view.setUint16(34,16,true); write(36,'data'); view.setUint32(40,data.length*2,true);
+  for(let i=0;i<data.length;i++){const s=Math.max(-1,Math.min(1,data[i]));view.setInt16(44+i*2,s<0?s*32768:s*32767,true);}
+  return new Blob([buffer],{type:'audio/wav'});
+}
+</script>
+</body>
+</html>
